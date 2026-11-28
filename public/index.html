@@ -159,7 +159,7 @@
           </div>
           <div class="text-right">
             <span class="text-[11px] font-mono text-slate-700 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-200">
-              Cockpit Anchor: X = 31.40, Y = 22.38, Z = 33.80
+              Ship Floor Anchor: X = 37.50, Y = 21.45, Z = 29.20
             </span>
           </div>
         </div>
@@ -179,8 +179,8 @@
               <div id="targetItemValue" class="text-xs text-emerald-700 font-mono font-bold">Est: $15</div>
             </div>
             <div class="text-xs text-slate-600 font-mono space-y-0.5">
-              <div>Coordinates: <span id="targetItemCoords" class="text-slate-900 font-semibold">X: 31.40 m, Y: 22.38 m, Z: 33.80 m</span></div>
-              <div>Relative Location: <span id="targetItemNote" class="text-amber-700 font-semibold">Near Cockpit Helm (Ideal Anchor)</span></div>
+              <div>Coordinates: <span id="targetItemCoords" class="text-slate-900 font-semibold">X: 37.50 m, Y: 21.45 m, Z: 29.20 m</span></div>
+              <div>Relative Location: <span id="targetItemNote" class="text-amber-700 font-semibold">Main Ship Floor (Verified Safe Interior)</span></div>
             </div>
           </div>
 
@@ -510,15 +510,28 @@
       });
     }
 
-    // Check for severe identical-coordinate clusters and bulky scrap collision hazards
+    // Verified interior bounds from unmodified Mortal Company Mobile saves:
+    // Floor items span X: 30.3..42.8, Y: 21.18..23.66, Z: 28.0..30.54
+    const SHIP_SAFE_ANCHOR = { x: 37.50, y: 21.45, z: 29.20 };
+    const SHIP_BOUNDS = { minX: 32.0, maxX: 41.5, minZ: 28.2, maxZ: 30.1 };
+
+    function isOutOfShipBounds(it) {
+      return !it || it.x < 29.5 || it.x > 43.5 || it.z < 27.5 || it.z > 30.8 || it.y < 20.5 || it.y > 25.0;
+    }
+
+    // Check for severe identical-coordinate clusters, bulky scrap hazards, and out-of-bounds items
     function detectOverlaps() {
       if (!currentSave || !currentSave.items || currentSave.items.length === 0) {
-        return { count: 0, clusters: {}, hasBulkyOverlap: false };
+        return { count: 0, clusters: {}, hasBulkyOverlap: false, outOfBounds: [] };
       }
       const clusters = {};
+      const outOfBounds = [];
       let hasBulkyOverlap = false;
 
       currentSave.items.forEach((it, idx) => {
+        if (isOutOfShipBounds(it)) {
+          outOfBounds.push(idx);
+        }
         const isBulky = isBulkyItem(it.name);
         // Bulky items use wider grid clustering (0.1m threshold) to catch close-proximity physics explosions
         const roundFactor = isBulky ? 1 : 2;
@@ -539,7 +552,7 @@
           severe[k] = list;
         }
       }
-      return { count: overlapCount, clusters: severe, hasBulkyOverlap };
+      return { count: overlapCount, clusters: severe, hasBulkyOverlap, outOfBounds };
     }
 
     function renderUI() {
@@ -641,17 +654,21 @@
         document.getElementById('physicsAlertCount').className = "text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-bold border border-rose-700";
         document.getElementById('physicsAlertText').innerHTML = 
           `<strong>ENGINE CAP EXCEEDED:</strong> Mortal Company Mobile enforces a hardcoded RPC scrap limit: <code>"Attempted to sync more than 500 scrap values which is not allowed"</code>. If loaded with &gt; 500 items, scrap synchronization aborts and <strong>all items disappear</strong>! Please use [Remove Duplicates] or delete excess items below.`;
-      } else if (overlapInfo.count > 0 || overlapInfo.hasBulkyOverlap) {
+      } else if (overlapInfo.outOfBounds.length > 0 || overlapInfo.count > 0 || overlapInfo.hasBulkyOverlap) {
         physicsBanner.classList.remove('hidden');
         document.getElementById('physicsAlertCount').className = "text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-rose-200 text-rose-900 font-bold border border-rose-300";
-        if (overlapInfo.hasBulkyOverlap) {
+        if (overlapInfo.outOfBounds.length > 0) {
+          document.getElementById('physicsAlertCount').innerText = `${overlapInfo.outOfBounds.length} Items Outside Ship Hull`;
+          document.getElementById('physicsAlertText').innerText =
+            `Found ${overlapInfo.outOfBounds.length} items placed outside the ship interior bounds (valid cabin: X 30..43, Z 28..30.5). Items outside the hull fall into the void on load. Click [Auto-Spread] below to move them safely onto the interior ship floor.`;
+        } else if (overlapInfo.hasBulkyOverlap) {
           document.getElementById('physicsAlertCount').innerText = `Bulky Scrap Collision Hazard`;
           document.getElementById('physicsAlertText').innerText = 
             `Detected large scrap models (Apparatus, Big Gear, Jetpack, etc.) clustered closely together. In Unity PhysX, large collision hulls create massive depenetration forces on spawn, causing items to fall below the ship floor into the void and despawn permanently. Click [Auto-Spread] below to calibrate safe >= 35 cm clearance.`;
         } else {
           document.getElementById('physicsAlertCount').innerText = `${overlapInfo.count} Overlapping Items`;
           document.getElementById('physicsAlertText').innerText = 
-            `Found ${overlapInfo.count} items clustered at identical coordinates. In Unity PhysX, overlapping colliders repel each other violently on game spawn, causing items to fall below the floor and despawn. Click [Auto-Spread] below to space them out cleanly across the Cockpit floor.`;
+            `Found ${overlapInfo.count} items clustered at identical coordinates. In Unity PhysX, overlapping colliders repel each other violently on game spawn, causing items to fall below the floor and despawn. Click [Auto-Spread] below to space them out cleanly across the ship floor.`;
         }
       } else {
         physicsBanner.classList.add('hidden');
@@ -685,15 +702,39 @@
       document.getElementById('targetItemBadge').style.backgroundColor = meta.bg;
       document.getElementById('targetItemCoords').innerText = `X: ${it.x.toFixed(2)} m, Y: ${it.y.toFixed(2)} m, Z: ${it.z.toFixed(2)} m`;
 
-      // Relative description
-      let note = "Main Cargo Floor";
-      if (it.x > 36.0 && it.z < 31.0) note = "Catwalk / Exterior Wing";
-      else if (it.z >= 33.0) note = "Near Cockpit Helm (Ideal Anchor)";
-      else if (it.x < 31.2 && it.z <= 31.5) note = "Port Storage Shelves";
+      // Relative description (verified against unmodified ship coordinates: X 30.3..42.8, Z 28.0..30.54)
+      let note = "Main Ship Floor (Verified Safe Interior)";
+      if (isOutOfShipBounds(it)) note = "OUTSIDE SHIP HULL (Click Auto-Spread to Fix!)";
+      else if (it.x >= 41.0) note = "Front Cockpit Console / Helm";
+      else if (it.x <= 32.5 && it.y >= 22.2) note = "Rear Storage Shelves";
       document.getElementById('targetItemNote').innerText = note;
     }
 
-    // Safe Golden-Ratio Spiral Distribution around Anchor with Bulky-Scrap Calibration
+    // Safe Interior Ship Floor Grid / Dispersion (calibrated to real cabin: X 32..41.5, Y 21.45, Z 28.2..30.1)
+    function computeSafeFloorCoords(stepIndex, bulky, anchor) {
+      const base = anchor || SHIP_SAFE_ANCHOR;
+      const spacingX = bulky ? 0.42 : 0.18;
+      const spacingZ = bulky ? 0.42 : 0.18;
+      const cols = Math.max(1, Math.floor((SHIP_BOUNDS.maxX - SHIP_BOUNDS.minX) / spacingX));
+      const rows = Math.max(1, Math.floor((SHIP_BOUNDS.maxZ - SHIP_BOUNDS.minZ) / spacingZ));
+      const perLayer = cols * rows;
+      const layer = Math.floor(stepIndex / perLayer);
+      const inLayer = stepIndex % perLayer;
+      const col = inLayer % cols;
+      const row = Math.floor(inLayer / cols);
+
+      const x = SHIP_BOUNDS.minX + col * spacingX + (layer % 2) * (spacingX * 0.35);
+      const z = SHIP_BOUNDS.minZ + row * spacingZ + (layer % 2) * (spacingZ * 0.25);
+      const y = (base.y >= 21.2 && base.y <= 22.0 ? base.y : SHIP_SAFE_ANCHOR.y) + layer * (bulky ? 0.35 : 0.10);
+
+      return {
+        x: parseFloat(Math.max(SHIP_BOUNDS.minX, Math.min(SHIP_BOUNDS.maxX, x)).toFixed(4)),
+        y: parseFloat(y.toFixed(4)),
+        z: parseFloat(Math.max(SHIP_BOUNDS.minZ, Math.min(SHIP_BOUNDS.maxZ, z)).toFixed(4))
+      };
+    }
+
+    // Safe Interior Floor Distribution with Bulky-Scrap Calibration
     function cloneTargetItem(count) {
       if (!currentSave || !currentSave.items || currentSave.items.length === 0) {
         alert('Please select or upload a save file with items first.');
@@ -703,44 +744,22 @@
       if (!it) return;
 
       if (currentSave.items.length + count > 450) {
-        alert(`Warning: Game hard limit is 500 items ("Attempted to sync more than 500 scrap values which is not allowed"). To prevent save corruption and missing items, total cargo cannot exceed 450 items.`);
+        alert(`Warning: Game hard limit is 500 items. To prevent lag and missing items, total cargo cannot exceed 450 items.`);
         return;
       }
 
       const bulky = isBulkyItem(it.name);
-      // Base anchor: use Cockpit reference anchor if item is outside or unsafe
-      let baseX = it.x;
-      let baseY = it.y;
-      let baseZ = it.z;
-      if (baseZ < 32.5 || baseX > 35.0 || baseX < 30.0) {
-        baseX = 31.40;
-        baseY = 22.38;
-        baseZ = 33.80;
-      }
-
-      // Spacing radius factor: bulky items get >= 0.35m clearance
-      const radiusFactor = bulky ? 0.22 : 0.08;
-      const maxRadius = bulky ? 1.6 : 0.65;
+      const anchor = isOutOfShipBounds(it) ? SHIP_SAFE_ANCHOR : { x: it.x, y: Math.max(21.40, Math.min(22.0, it.y)), z: it.z };
       const startCount = currentSave.items.length;
 
       for (let i = 0; i < count; i++) {
-        const step = startCount + i;
-        const angle = step * 2.399963229728653;
-        const r = Math.min(maxRadius, radiusFactor * Math.sqrt(i + 1));
-        const dx = r * Math.cos(angle);
-        const dz = r * Math.sin(angle);
-        const dy = (i % 6) * (bulky ? 0.08 : 0.035);
-
-        // Clamp safely inside walkable cabin boundaries
-        const finalX = Math.max(30.6, Math.min(34.8, baseX + dx));
-        const finalZ = Math.max(31.2, Math.min(35.2, baseZ + dz));
-
+        const pos = computeSafeFloorCoords(startCount + i, bulky, anchor);
         currentSave.items.push({
           id: currentSave.items.length,
           name: it.name,
-          x: parseFloat(finalX.toFixed(4)),
-          y: parseFloat((baseY + dy).toFixed(4)),
-          z: parseFloat(finalZ.toFixed(4)),
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
           rx: it.rx || 0,
           ry: parseFloat(((it.ry || 0) + (i * 37) % 360).toFixed(1)),
           rz: it.rz || 0
@@ -748,50 +767,41 @@
       }
 
       renderUI();
-      const clearanceText = bulky ? "calibrated >= 35cm clearance for bulky scrap model" : "safe ~12cm spatial dispersion";
+      const clearanceText = bulky ? "calibrated >= 42cm clearance on interior ship floor" : "safe 18cm grid dispersion on interior ship floor";
       alert(`Successfully duplicated ${it.name} (+${count}x) with ${clearanceText}!\nTotal ship cargo: ${currentSave.items.length} items.`);
     }
 
-    // Auto-Spread Overlapping Items: eliminates collision explosions
+    // Auto-Spread Overlapping & Out-of-Bounds Items: eliminates collision explosions and void drops
     function autoSpreadOverlaps() {
       if (!currentSave || !currentSave.items || currentSave.items.length === 0) return;
       const overlapInfo = detectOverlaps();
-      if (overlapInfo.count === 0 && !overlapInfo.hasBulkyOverlap) {
-        alert('No overlapping or collision-hazard items detected. Coordinates are already safe!');
+      if (overlapInfo.count === 0 && !overlapInfo.hasBulkyOverlap && overlapInfo.outOfBounds.length === 0) {
+        alert('No overlapping or out-of-bounds items detected. Coordinates are already safely inside the ship!');
         return;
       }
 
-      const cockpitX = 31.40;
-      const cockpitY = 22.38;
-      const cockpitZ = 33.80;
-      let spreadCount = 0;
-
+      const toMove = new Set(overlapInfo.outOfBounds);
       for (const [coordKey, idxList] of Object.entries(overlapInfo.clusters)) {
         idxList.forEach((itemIdx, step) => {
-          if (step === 0) return; // Keep 1 at the original position
-          const targetItem = currentSave.items[itemIdx];
-          const bulky = isBulkyItem(targetItem ? targetItem.name : '');
-
-          const radiusFactor = bulky ? 0.22 : 0.08;
-          const maxRadius = bulky ? 1.6 : 0.65;
-          const angle = (spreadCount + 1) * 2.399963229728653;
-          const r = Math.min(maxRadius, radiusFactor * Math.sqrt(spreadCount + 1));
-          const dx = r * Math.cos(angle);
-          const dz = r * Math.sin(angle);
-          const dy = (spreadCount % 6) * (bulky ? 0.08 : 0.035);
-
-          const finalX = Math.max(30.6, Math.min(34.8, cockpitX + dx));
-          const finalZ = Math.max(31.2, Math.min(35.2, cockpitZ + dz));
-
-          currentSave.items[itemIdx].x = parseFloat(finalX.toFixed(4));
-          currentSave.items[itemIdx].y = parseFloat((cockpitY + dy).toFixed(4));
-          currentSave.items[itemIdx].z = parseFloat(finalZ.toFixed(4));
-          spreadCount++;
+          if (step === 0 && !toMove.has(itemIdx)) return; // Keep 1 in-bounds item at original spot
+          toMove.add(itemIdx);
         });
       }
 
+      let spreadCount = 0;
+      for (const itemIdx of toMove) {
+        const targetItem = currentSave.items[itemIdx];
+        if (!targetItem) continue;
+        const bulky = isBulkyItem(targetItem.name);
+        const pos = computeSafeFloorCoords(spreadCount, bulky, SHIP_SAFE_ANCHOR);
+        targetItem.x = pos.x;
+        targetItem.y = pos.y;
+        targetItem.z = pos.z;
+        spreadCount++;
+      }
+
       renderUI();
-      alert(`Auto-spread complete! Successfully re-spaced ${spreadCount} overlapping/bulky items across the Cockpit floor.\nItems will now load gently without physics explosion or despawning.`);
+      alert(`Auto-spread complete! Successfully moved ${spreadCount} overlapping/out-of-bounds items safely onto the interior ship floor (X: 32..41.5, Y: 21.45, Z: 28.2..30.1).`);
     }
 
     // Deduplicate: Keep 1 of each unique item, delete redundant duplicates
@@ -969,34 +979,22 @@
       }
 
       const bulky = isBulkyItem(name);
-      const cockpitX = 31.40;
-      const cockpitY = 22.38;
-      const cockpitZ = 33.80;
-      const step = currentSave.items.length + 1;
-      const angle = step * 2.399963229728653;
-      const radiusFactor = bulky ? 0.22 : 0.08;
-      const r = Math.min(1.4, radiusFactor * Math.sqrt(step));
-      const dx = r * Math.cos(angle);
-      const dz = r * Math.sin(angle);
-      const dy = (step % 6) * (bulky ? 0.08 : 0.035);
-
-      const finalX = Math.max(30.6, Math.min(34.8, cockpitX + dx));
-      const finalZ = Math.max(31.2, Math.min(35.2, cockpitZ + dz));
+      const pos = computeSafeFloorCoords(currentSave.items.length, bulky, SHIP_SAFE_ANCHOR);
 
       const cleanName = name.toUpperCase().trim();
       currentSave.items.push({
         id: currentSave.items.length,
         name: cleanName,
-        x: parseFloat(finalX.toFixed(4)),
-        y: parseFloat((cockpitY + dy).toFixed(4)),
-        z: parseFloat(finalZ.toFixed(4)),
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
         rx: 0,
         ry: 0,
         rz: 0
       });
       targetItemIndex = currentSave.items.length - 1;
       renderUI();
-      alert(`Spawned new ${cleanName} in Ship Cockpit!\nSafe coordinates: X=${finalX.toFixed(2)}, Y=${(cockpitY + dy).toFixed(2)}, Z=${finalZ.toFixed(2)}.`);
+      alert(`Spawned new ${cleanName} on Interior Ship Floor!\nSafe coordinates: X=${pos.x.toFixed(2)}, Y=${pos.y.toFixed(2)}, Z=${pos.z.toFixed(2)}.`);
     }
 
     function setTargetItemByName(namePart) {

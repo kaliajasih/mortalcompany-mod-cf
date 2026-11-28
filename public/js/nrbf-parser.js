@@ -86,7 +86,7 @@ class NrbfSaveManager {
         const rank = view.getInt32(i + 6, true);
         const count = view.getInt32(i + 10, true);
         const dims = view.getInt32(i + 14, true);
-        if (dims === 3 && count > 0 && count < 2000) {
+        if (dims === 3 && count >= 0 && count < 5000) {
           posOffset = i + 20; // 0x07 (1) + ObjId (4) + TypeEnum (1) + Rank (4) + Len1 (4) + Len2 (4) + PrimType (2)
           itemCount = count;
           break;
@@ -139,25 +139,40 @@ class NrbfSaveManager {
       }
 
       if (nameFound) {
+        const strById = {};
         for (let j = 0; j < itemCount; j++) {
           if (curP >= u8.length) break;
-          if (u8[curP] === 0x06) {
+          const tag = u8[curP];
+          if (tag === 0x06) {
+            const strObjId = view.getUint32(curP + 1, true);
             curP += 5; // skip 0x06 and 4-byte ID
             if (curP >= u8.length) break;
             const nlen = u8[curP++];
             let nstr = "";
             for (let c = 0; c < nlen && curP < u8.length; c++) nstr += String.fromCharCode(u8[curP++]);
-            names.push(nstr.replace(/[^a-zA-Z0-9 _-]/g, '').trim());
+            const clean = nstr.replace(/[^a-zA-Z0-9 _-]/g, '').trim();
+            strById[strObjId] = clean;
+            names.push(clean);
+          } else if (tag === 0x09) {
+            // MemberReference: .NET BinaryFormatter deduplicates identical strings
+            const refId = view.getUint32(curP + 1, true);
+            curP += 5;
+            names.push(strById[refId] || "CANDY");
+          } else if (tag === 0x0A) {
+            // ObjectNull
+            curP += 1;
+            names.push("CANDY");
           } else {
-            names.push("ITEM");
+            curP += 1;
+            names.push("CANDY");
           }
         }
       }
 
       for (let k = 0; k < itemCount; k++) {
-        const p = positions[k] || { x: 31.0, y: 22.38, z: 30.5 };
+        const p = positions[k] || { x: 37.50, y: 21.45, z: 29.20 };
         const r = rotations[k] || { rx: 0, ry: 0, rz: 0 };
-        const n = names[k] || "SCRAP";
+        const n = names[k] || "CANDY";
         items.push({
           id: k,
           name: n,
@@ -168,6 +183,31 @@ class NrbfSaveManager {
           ry: r.ry,
           rz: r.rz
         });
+      }
+    }
+
+    // Parse Object 7 (LastConsumableOrder) if present and not legacy-corrupted teleporter array
+    const lastConsumableOrder = [];
+    for (let i = Math.max(0, offset); i < u8.length - 10; i++) {
+      if (u8[i] === 0x11 && u8[i+1] === 0x07 && u8[i+2] === 0x00 && u8[i+3] === 0x00 && u8[i+4] === 0x00) {
+        const orderCount = view.getUint32(i + 5, true);
+        if (orderCount > 0 && orderCount < 100) {
+          let op = i + 9;
+          for (let j = 0; j < orderCount && op < u8.length; j++) {
+            if (u8[op] === 0x06) {
+              op += 5;
+              const len = u8[op++];
+              let s = "";
+              for (let c = 0; c < len && op < u8.length; c++) s += String.fromCharCode(u8[op++]);
+              if (s && !s.includes("Teleport")) lastConsumableOrder.push(s);
+            } else if (u8[op] === 0x09) {
+              op += 5;
+            } else {
+              break;
+            }
+          }
+        }
+        break;
       }
     }
 
@@ -188,6 +228,7 @@ class NrbfSaveManager {
       hasTeleporter: hasTeleporter,
       hasInverse: hasInverse,
       saveDate: saveDate,
+      lastConsumableOrder: lastConsumableOrder,
       items: items
     };
   }
@@ -197,11 +238,15 @@ class NrbfSaveManager {
     const count = items.length;
     const hasTeleporter = !!options.hasTeleporter;
     const hasInverse = !!options.hasInverse;
+    const lastOrder = Array.isArray(saveData.lastConsumableOrder) ? saveData.lastConsumableOrder : [];
 
     // Dynamically calculate exact required buffer size to prevent buffer overflow
     let totalNameBytes = 0;
     for (let it of items) {
-      totalNameBytes += 6 + (it.name || 'SCRAP').length;
+      totalNameBytes += 6 + (it.name || 'CANDY').length;
+    }
+    for (let ord of lastOrder) {
+      totalNameBytes += 6 + String(ord).length;
     }
     const bufferSize = Math.max(16384, 10000 + count * 40 + totalNameBytes);
     const buffer = new ArrayBuffer(bufferSize);
@@ -245,20 +290,28 @@ class NrbfSaveManager {
     view.setInt32(p, saveData.targetPlanet || 6, true); p += 4;
     view.setInt32(p, saveData.shopMoney || 0, true); p += 4;
 
+    // Field 6: SaveDate (BinaryObjectString, ObjId 3)
     u8[p++] = 0x06;
     view.setUint32(p, 3, true); p += 4;
     const dateStr = saveData.saveDate || "15.11.2026  14.49";
     u8[p++] = dateStr.length;
     for (let i = 0; i < dateStr.length; i++) u8[p++] = dateStr.charCodeAt(i);
 
-    for (let id = 4; id <= 10; id++) {
+    // Fields 7..14: 8 MemberReferences -> exact ObjIds 4..11 matching GameData schema
+    // 4: ItemsPositions (Single[,])
+    // 5: ItemsRotations (Single[,])
+    // 6: ItemsNames (String[])
+    // 7: LastConsumableOrder (String[])
+    // 8: NonConsumableItemsNames (String[])
+    // 9: NonConsumableItemsHideValue (Boolean[])
+    // 10: SyncEventsStates (Boolean[])
+    // 11: BodysSoldIdsInThisQuota (Int32[])
+    for (let id = 4; id <= 11; id++) {
       u8[p++] = 0x09;
-      view.setUint32(p, id === 7 ? 7 : id, true); p += 4;
+      view.setUint32(p, id, true); p += 4;
     }
-    u8[p++] = 0x09;
-    view.setUint32(p, 7, true); p += 4;
 
-    // Object 4: ItemsPositions
+    // Object 4: ItemsPositions (BinaryArray Rectangular Single[count, 3])
     u8[p++] = 0x07;
     view.setUint32(p, 4, true); p += 4;
     u8[p++] = 0x02;
@@ -273,7 +326,7 @@ class NrbfSaveManager {
       view.setFloat32(p, it.z, true); p += 4;
     }
 
-    // Object 5: ItemsRotations
+    // Object 5: ItemsRotations (BinaryArray Rectangular Single[count, 3])
     u8[p++] = 0x07;
     view.setUint32(p, 5, true); p += 4;
     u8[p++] = 0x02;
@@ -288,60 +341,71 @@ class NrbfSaveManager {
       view.setFloat32(p, it.rz || 0, true); p += 4;
     }
 
-    // Object 6: ItemsNames
+    // Object 6: ItemsNames (ArraySingleString)
+    // String element ObjectIds start at 12 (0x0C) so they never collide with Objects 4..11
     u8[p++] = 0x11;
     view.setUint32(p, 6, true); p += 4;
     view.setUint32(p, count, true); p += 4;
 
-    let nextObjId = 11;
+    let nextObjId = 12;
     for (let it of items) {
       u8[p++] = 0x06;
       view.setUint32(p, nextObjId++, true); p += 4;
-      const n = it.name || "SCRAP";
+      const n = it.name || "CANDY";
       u8[p++] = n.length;
       for (let c = 0; c < n.length; c++) u8[p++] = n.charCodeAt(c);
     }
 
-    // Upgrades
+    // Object 7: LastConsumableOrder (ArraySingleString)
+    u8[p++] = 0x11;
+    view.setUint32(p, 7, true); p += 4;
+    view.setUint32(p, lastOrder.length, true); p += 4;
+    for (let ord of lastOrder) {
+      const s = String(ord);
+      u8[p++] = 0x06;
+      view.setUint32(p, nextObjId++, true); p += 4;
+      u8[p++] = s.length;
+      for (let c = 0; c < s.length; c++) u8[p++] = s.charCodeAt(c);
+    }
+
+    // Object 8: NonConsumableItemsNames (ArraySingleString)
     const upgrades = [];
     if (hasTeleporter) upgrades.push("Regular Teleport");
     if (hasInverse) upgrades.push("Inverse Teleport");
 
-    if (upgrades.length === 0) {
-      u8[p++] = 0x11;
-      view.setUint32(p, 7, true); p += 4;
-      view.setUint32(p, 0, true); p += 4;
-    } else {
-      u8[p++] = 0x11;
-      view.setUint32(p, 7, true); p += 4;
-      view.setUint32(p, upgrades.length, true); p += 4;
-      for (let upg of upgrades) {
-        u8[p++] = 0x06;
-        view.setUint32(p, nextObjId++, true); p += 4;
-        u8[p++] = upg.length;
-        for (let c = 0; c < upg.length; c++) u8[p++] = upg.charCodeAt(c);
-      }
+    u8[p++] = 0x11;
+    view.setUint32(p, 8, true); p += 4;
+    view.setUint32(p, upgrades.length, true); p += 4;
+    for (let upg of upgrades) {
+      u8[p++] = 0x06;
+      view.setUint32(p, nextObjId++, true); p += 4;
+      u8[p++] = upg.length;
+      for (let c = 0; c < upg.length; c++) u8[p++] = upg.charCodeAt(c);
     }
 
+    // Object 9: NonConsumableItemsHideValue (ArraySinglePrimitive Boolean)
     u8[p++] = 0x0F;
-    view.setUint32(p, 8, true); p += 4;
+    view.setUint32(p, 9, true); p += 4;
     view.setUint32(p, upgrades.length, true); p += 4;
     u8[p++] = 0x01;
     for (let i = 0; i < upgrades.length; i++) u8[p++] = 0x00;
 
+    // Object 10: SyncEventsStates (ArraySinglePrimitive Boolean[3])
     u8[p++] = 0x0F;
-    view.setUint32(p, 9, true); p += 4;
+    view.setUint32(p, 10, true); p += 4;
     view.setUint32(p, 3, true); p += 4;
     u8[p++] = 0x01;
     u8[p++] = hasTeleporter ? 0x01 : 0x00;
     u8[p++] = hasInverse ? 0x01 : 0x00;
     u8[p++] = 0x01;
 
+    // Object 11: BodysSoldIdsInThisQuota (ArraySinglePrimitive Int32[0])
     u8[p++] = 0x0F;
-    view.setUint32(p, 10, true); p += 4;
+    view.setUint32(p, 11, true); p += 4;
     view.setUint32(p, 0, true); p += 4;
     u8[p++] = 0x08;
 
+    // MessageEnd
     u8[p++] = 0x0B;
 
     return new Blob([buffer.slice(0, p)], { type: 'application/octet-stream' });
